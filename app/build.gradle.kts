@@ -44,7 +44,7 @@ android {
 
 dependencies {
     compileOnly("io.github.libxposed:api:102.0.0")
-    implementation("org.luckypray:dexkit:2.3.0")
+    implementation("org.luckypray:dexkit:2.3.1")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.18.1")
 }
