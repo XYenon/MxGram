@@ -169,10 +169,15 @@ setup 还会预热 Nix 开发环境、Gradle 依赖、单元测试和 debug APK 
 
 ### 格式化与检查
 
+GitHub Actions 会在推送、Pull Request 和手动触发时检查格式、运行 Android Lint 和单元测试，并构建 debug APK。
+可以在本地运行相同的检查和构建。
+
 ```bash
-nix fmt          # 格式化（Nix/Java/Kotlin/XML/Markdown）
-nix flake check  # CI 友好检查
+nix flake check --print-build-logs
+nix develop -c ./gradlew lintDebug test assembleDebug
 ```
+
+如果格式检查提示文件需要调整，运行 `nix fmt`。
 
 ## Xposed 元数据
 
