@@ -608,7 +608,11 @@ internal object TelegramObfuscationResolver {
                             }
                             fieldClass.declaredConstructors.any { c ->
                                 val params = c.parameterTypes
-                                (params.size == 3 && params[0] == android.content.Context::class.java && params[1] == java.lang.Integer.TYPE) ||
+                                (
+                                    params.size == 3 &&
+                                        params[0] == android.content.Context::class.java &&
+                                        params[1] == java.lang.Integer.TYPE
+                                ) ||
                                     (
                                         resourcesProviderType != null &&
                                             params.size == 2 &&
@@ -836,7 +840,12 @@ internal object TelegramObfuscationResolver {
                             addField { type("java.util.HashMap") }
                         }
                     }
-                val chatFieldTypes = chatActivityData?.fields?.map { it.typeName }?.toSet().orEmpty()
+                val chatFieldTypes =
+                    chatActivityData
+                        ?.fields
+                        ?.map { it.typeName }
+                        ?.toSet()
+                        .orEmpty()
                 val groupedData =
                     groupCandidates.singleOrNull()
                         ?: groupCandidates.singleOrNull { it.name in chatFieldTypes }
