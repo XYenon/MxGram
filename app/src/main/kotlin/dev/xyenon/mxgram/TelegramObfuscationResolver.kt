@@ -82,6 +82,7 @@ internal object TelegramObfuscationResolver {
 
     // Cached ContentPreviewViewer methods and fields resolved by DexKit
     private var cachedContentPreviewShowSheetRunnableField: Field? = null
+    private var cachedContentPreviewContainerViewField: Field? = null
     private var cachedContentPreviewCurrentContentTypeField: Field? = null
     private var cachedContentPreviewCurrentDocumentField: Field? = null
     private var cachedContentPreviewMenuVisibleField: Field? = null
@@ -260,13 +261,11 @@ internal object TelegramObfuscationResolver {
         classLoader: ClassLoader,
         log: (String) -> Unit,
     ) {
-        // 1. ChatActivity: in org.telegram.ui, exclude subpackages, contains string "open menu msg_id="
+        // 1. ChatActivity: contains string "open menu msg_id="
         val chatActivityData =
             resolveFeature("ChatActivity class", log) {
                 bridge
                     .findClass {
-                        searchPackages("org.telegram.ui")
-                        excludePackages("org.telegram.ui.Components", "org.telegram.ui.Cells", "org.telegram.ui.ActionBar")
                         matcher {
                             usingStrings("open menu msg_id=")
                         }
@@ -277,11 +276,10 @@ internal object TelegramObfuscationResolver {
                     }
             }
 
-        // 2. ChatMessageCell: in org.telegram.ui.Cells, has setMessageObjectInternal
+        // 2. ChatMessageCell: has setMessageObjectInternal
         resolveFeature("ChatMessageCell", log) {
             bridge
                 .findClass {
-                    searchPackages("org.telegram.ui.Cells")
                     matcher {
                         addMethod {
                             name("setMessageObjectInternal")
@@ -312,26 +310,23 @@ internal object TelegramObfuscationResolver {
             }
         }
 
-        // 3. ChatPullingDownDrawable: in org.telegram.ui, implements NotificationCenterDelegate,
-        // contains strings "paintChatComposeBackground" and "50_50".
+        // 3. ChatPullingDownDrawable: contains string "50_50" and nextChat/nextTopic/imageReceiver fields.
         resolveFeature("ChatPullingDownDrawable", log) {
             val pullingDownData =
                 bridge
                     .findClass {
-                        searchPackages("org.telegram.ui")
-                        excludePackages("org.telegram.ui.Components", "org.telegram.ui.Cells", "org.telegram.ui.ActionBar")
                         matcher {
                             superClass("java.lang.Object")
-                            usingStrings("paintChatComposeBackground")
+                            usingStrings("50_50")
+                            addField { type("org.telegram.tgnet.TLRPC\$Chat") }
+                            addField { type("org.telegram.tgnet.TLRPC\$TL_forumTopic") }
+                            addField { type("org.telegram.messenger.ImageReceiver") }
                         }
                     }.singleOrNull() ?: bridge
                     .findClass {
-                        searchPackages("org.telegram.ui")
-                        excludePackages("org.telegram.ui.Components", "org.telegram.ui.Cells", "org.telegram.ui.ActionBar")
                         matcher {
                             superClass("java.lang.Object")
-                            addInterface("org.telegram.messenger.NotificationCenter\$NotificationCenterDelegate")
-                            usingStrings("50_50")
+                            usingStrings("paintChatComposeBackground")
                         }
                     }.singleOrNull()
             val pullingDownCls = pullingDownData?.getInstance(classLoader)
@@ -398,7 +393,6 @@ internal object TelegramObfuscationResolver {
         resolveFeature("ChatGreetingsView", log) {
             bridge
                 .findClass {
-                    searchPackages("org.telegram.ui.Components")
                     matcher {
                         superClass("android.widget.LinearLayout")
                         usingStrings("256_256")
@@ -410,13 +404,11 @@ internal object TelegramObfuscationResolver {
                 }
         }
 
-        // 5. ContentPreviewViewer: in org.telegram.ui, contains string "90_90_b"
+        // 5. ContentPreviewViewer: contains string "90_90_b"
         resolveFeature("ContentPreviewViewer", log) {
             val contentPreviewData =
                 bridge
                     .findClass {
-                        searchPackages("org.telegram.ui")
-                        excludePackages("org.telegram.ui.Components", "org.telegram.ui.Cells", "org.telegram.ui.ActionBar")
                         matcher {
                             usingStrings("90_90_b")
                         }
@@ -495,8 +487,34 @@ internal object TelegramObfuscationResolver {
                         .intersect(open?.usedFields(owner, "boolean", FieldUsingType.Write).orEmpty().toSet())
                         .toList()
                 cachedContentPreviewIsVisibleField = visible.resolveField(classLoader, "ContentPreviewViewer.isVisible", log)
-                val container = findContentPreviewContainerViewField(cpCls)
-                val draw = findMethodOrNull(container.type, "onDraw", android.graphics.Canvas::class.java)?.let { bridge.getMethodData(it) }
+                val sheetReadFields =
+                    sheetRun
+                        ?.usingFields
+                        .orEmpty()
+                        .filter { it.field.declaredClassName == owner && it.usingType == FieldUsingType.Read }
+                        .map { it.field.name }
+                        .toSet()
+                val containerCandidates =
+                    cpCls.declaredFields.filter {
+                        FrameLayout::class.java.isAssignableFrom(it.type) && !Modifier.isStatic(it.modifiers) &&
+                            findMethodOrNull(it.type, "onDraw", android.graphics.Canvas::class.java)?.declaringClass == it.type
+                    }
+                val container =
+                    (
+                        containerCandidates.singleOrNull()
+                            ?: containerCandidates.singleOrNull { it.name in sheetReadFields }
+                            ?: findFieldOrNull(cpCls, "containerView")
+                    )?.also {
+                        it.isAccessible = true
+                        cachedContentPreviewContainerViewField = it
+                        log("DexKit resolved ContentPreviewViewer.containerView -> ${it.name}")
+                    }
+                val draw =
+                    methods.singleOrNull {
+                        it.paramTypeNames == listOf("android.graphics.Canvas") && it.returnTypeName == "void" && !it.isConstructor
+                    } ?: container?.let { c ->
+                        findMethodOrNull(c.type, "onDraw", android.graphics.Canvas::class.java)?.let { bridge.getMethodData(it) }
+                    }
                 cachedContentPreviewDrawEffectField =
                     (
                         draw
@@ -575,26 +593,39 @@ internal object TelegramObfuscationResolver {
                         .filter { it.typeName == "android.text.StaticLayout" }
                         .resolveField(classLoader, "ContentPreviewViewer.stickerEmojiLayout", log)
                 try {
-                    val unlockPremiumClass =
-                        bridge
-                            .findClass {
-                                searchPackages("org.telegram.ui")
-                                matcher {
-                                    superClass("android.widget.FrameLayout")
-                                    addMethod {
-                                        name("<init>")
-                                        paramCount(3)
-                                        paramTypes("android.content.Context", "int")
-                                    }
-                                }
-                            }.firstOrNull { cd ->
-                                contentPreviewData.fields.any { it.typeName == cd.name }
+                    val resourcesProviderType = cachedContentPreviewResourcesProviderField?.type?.name
+                    val unlockCandidates =
+                        contentPreviewData.fields.filter { field ->
+                            val fieldClass =
+                                runCatching { Class.forName(field.typeName, false, classLoader) }.getOrNull()
+                                    ?: return@filter false
+                            if (!FrameLayout::class.java.isAssignableFrom(fieldClass) ||
+                                fieldClass == FrameLayout::class.java ||
+                                fieldClass.name == "org.telegram.ui.ActionBar.ActionBarPopupWindow\$ActionBarPopupWindowLayout" ||
+                                findMethodOrNull(fieldClass, "onDraw", android.graphics.Canvas::class.java)?.declaringClass == fieldClass
+                            ) {
+                                return@filter false
                             }
-                    val candidates = contentPreviewData.fields.filter { it.typeName == unlockPremiumClass?.name }
+                            fieldClass.declaredConstructors.any { c ->
+                                val params = c.parameterTypes
+                                (
+                                    params.size == 3 &&
+                                        params[0] == android.content.Context::class.java &&
+                                        params[1] == java.lang.Integer.TYPE
+                                ) ||
+                                    (
+                                        resourcesProviderType != null &&
+                                            params.size == 2 &&
+                                            params[0] == android.content.Context::class.java &&
+                                            params[1].name == resourcesProviderType
+                                    )
+                            }
+                        }
                     val stickerUnlock =
-                        candidates.firstOrNull { field ->
-                            field.writers.any { w -> w.paramCount == 0 && w.returnTypeName == "void" }
-                        } ?: candidates.firstOrNull()
+                        unlockCandidates.singleOrNull()
+                            ?: unlockCandidates.singleOrNull { field ->
+                                field.writers.any { w -> w.declaredClassName == owner && w.paramCount == 0 && w.returnTypeName == "void" }
+                            }
                     cachedContentPreviewUnlockPremiumViewField =
                         listOfNotNull(stickerUnlock).resolveField(classLoader, "ContentPreviewViewer.unlockPremiumView", log)
                 } catch (t: Throwable) {
@@ -621,7 +652,6 @@ internal object TelegramObfuscationResolver {
             val rlottieData =
                 bridge
                     .findClass {
-                        searchPackages("org.telegram.ui.Components")
                         matcher {
                             superClass("android.graphics.drawable.BitmapDrawable")
                             usingStrings("RLottieDrawable nativePtr == 0 ")
@@ -733,7 +763,6 @@ internal object TelegramObfuscationResolver {
         resolveFeature("BulletinFactory", log) {
             bridge
                 .findClass {
-                    searchPackages("org.telegram.ui.Components")
                     matcher {
                         usingStrings("MessagePinnedHint", "MessageUnpinnedHint")
                     }
@@ -744,11 +773,10 @@ internal object TelegramObfuscationResolver {
                 }
         }
 
-        // 8. RecyclerListView: in org.telegram.ui.Components, contains string "initializeScrollbars"
+        // 8. RecyclerListView: contains string "initializeScrollbars"
         resolveFeature("RecyclerListView", log) {
             bridge
                 .findClass {
-                    searchPackages("org.telegram.ui.Components")
                     matcher {
                         usingStrings("initializeScrollbars")
                     }
@@ -759,36 +787,73 @@ internal object TelegramObfuscationResolver {
                 }
         }
 
-        // 9. ActionBarPopupWindow: in org.telegram.ui.ActionBar, extends PopupWindow, contains string "mOnScrollChangedListener"
+        // 9. ActionBarPopupWindow: extends PopupWindow, contains string "mOnScrollChangedListener"
         resolveFeature("ActionBarPopupWindow", log) {
-            bridge
-                .findClass {
-                    searchPackages("org.telegram.ui.ActionBar")
+            val popupCandidates =
+                bridge.findClass {
                     matcher {
                         superClass("android.widget.PopupWindow")
                         usingStrings("mOnScrollChangedListener")
                     }
-                }.singleOrNull()
-                ?.let { data ->
-                    cachedActionBarPopupWindowClass = data.getInstance(classLoader)
-                    log("DexKit resolved ActionBarPopupWindow -> ${data.name}")
                 }
+            val popupData =
+                popupCandidates.singleOrNull()
+                    ?: popupCandidates.singleOrNull { candidate ->
+                        candidate.name == cachedContentPreviewPopupWindowField?.type?.name
+                    }
+                    ?: cachedContentPreviewPopupWindowField?.type?.let { bridge.getClassData(it.name) }
+            popupData?.let { data ->
+                cachedActionBarPopupWindowClass = data.getInstance(classLoader)
+                log("DexKit resolved ActionBarPopupWindow -> ${data.name}")
+            }
         }
 
-        // 10. ActionBarMenuSubItem: in org.telegram.ui.ActionBar, extends FrameLayout, contains string "android.widget.CheckBox"
+        // 10. ActionBarMenuSubItem: extends FrameLayout, contains string "android.widget.CheckBox",
+        // and defines setTextAndIcon(CharSequence, int, Drawable) -> void
         resolveFeature("ActionBarMenuSubItem", log) {
             bridge
                 .findClass {
-                    searchPackages("org.telegram.ui.ActionBar")
                     matcher {
                         superClass("android.widget.FrameLayout")
                         usingStrings("android.widget.CheckBox")
+                        addMethod {
+                            paramTypes("java.lang.CharSequence", "int", "android.graphics.drawable.Drawable")
+                            returnType("void")
+                        }
                     }
                 }.singleOrNull()
                 ?.let { data ->
                     cachedActionBarMenuSubItemClass = data.getInstance(classLoader)
                     log("DexKit resolved ActionBarMenuSubItem -> ${data.name}")
                 }
+        }
+
+        // 11. MessageObject.GroupedMessages: holds captionMessage (MessageObject), messages/posArray (ArrayList), positions (HashMap)
+        resolveFeature("GroupedMessages", log) {
+            cachedMessageObjectClass?.let { msgCls ->
+                val groupCandidates =
+                    bridge.findClass {
+                        matcher {
+                            superClass("java.lang.Object")
+                            addField { type(msgCls.name) }
+                            addField { type("java.util.ArrayList") }
+                            addField { type("java.util.HashMap") }
+                        }
+                    }
+                val chatFieldTypes =
+                    chatActivityData
+                        ?.fields
+                        ?.map { it.typeName }
+                        ?.toSet()
+                        .orEmpty()
+                val groupedData =
+                    groupCandidates.singleOrNull()
+                        ?: groupCandidates.singleOrNull { it.name in chatFieldTypes }
+                groupedData?.let { data ->
+                    cachedGroupedMessagesClass = data.getInstance(classLoader)
+                    log("DexKit resolved GroupedMessages -> ${data.name}")
+                }
+            }
         }
 
         resolveFeature("Chat sending", log) {
@@ -1060,11 +1125,10 @@ internal object TelegramObfuscationResolver {
                         log("DexKit resolved ProfileActivity.userInfo -> ${it.name}")
                     }
 
-                // SimpleTextView resolution in org.telegram.ui.ActionBar
+                // SimpleTextView resolution
                 val simpleTextViewData =
                     bridge
                         .findClass {
-                            searchPackages("org.telegram.ui.ActionBar")
                             matcher {
                                 superClass("android.view.View")
                                 addMethod {
@@ -1397,7 +1461,9 @@ internal object TelegramObfuscationResolver {
                 chatActivity?.declaredMethods?.firstOrNull { m ->
                     m.parameterCount == 1 && m.parameterTypes[0] == msgObjClass &&
                         !m.returnType.isPrimitive && m.returnType != java.lang.Void.TYPE &&
-                        m.returnType.name.startsWith("org.telegram.messenger.")
+                        !m.returnType.name.startsWith("java.") && !m.returnType.name.startsWith("android.") &&
+                        m.returnType.declaredFields.any { f -> f.type == msgObjClass } &&
+                        m.returnType.declaredFields.any { f -> f.type == ArrayList::class.java }
                 }
             if (method != null) {
                 cachedGroupedMessagesClass = method.returnType
@@ -1845,7 +1911,8 @@ internal object TelegramObfuscationResolver {
             ?: throw NoSuchFieldException("ContentPreviewViewer.currentAccount not found")
 
     fun findContentPreviewContainerViewField(cls: Class<*>): Field =
-        findFieldOrNull(cls, "containerView")
+        cachedContentPreviewContainerViewField
+            ?: findFieldOrNull(cls, "containerView")
             // FrameLayoutDrawer overrides onDraw; windowView and reactionsLayoutContainer do not.
             ?: cls.declaredFields
                 .singleOrNull {
@@ -1869,14 +1936,30 @@ internal object TelegramObfuscationResolver {
     fun findContentPreviewUnlockPremiumViewFieldOrNull(cls: Class<*>): Field? =
         cachedContentPreviewUnlockPremiumViewField
             ?: findFieldOrNull(cls, "unlockPremiumView")
-            ?: cls.declaredFields
-                .firstOrNull { field ->
-                    android.widget.FrameLayout::class.java.isAssignableFrom(field.type) &&
-                        field.type.declaredConstructors.any { c ->
-                            c.parameterCount == 3 && c.parameterTypes[0] == android.content.Context::class.java &&
-                                c.parameterTypes[1] == java.lang.Integer.TYPE
-                        }
-                }?.also { it.isAccessible = true }
+            ?: run {
+                val resourcesProviderType = findContentPreviewResourcesProviderFieldOrNull(cls)?.type
+                cls.declaredFields
+                    .singleOrNull { field ->
+                        FrameLayout::class.java.isAssignableFrom(field.type) &&
+                            field.type != FrameLayout::class.java &&
+                            field.type.name != "org.telegram.ui.ActionBar.ActionBarPopupWindow\$ActionBarPopupWindowLayout" &&
+                            findMethodOrNull(field.type, "onDraw", android.graphics.Canvas::class.java)?.declaringClass != field.type &&
+                            field.type.declaredConstructors.any { c ->
+                                val params = c.parameterTypes
+                                (
+                                    params.size == 3 &&
+                                        params[0] == android.content.Context::class.java &&
+                                        params[1] == java.lang.Integer.TYPE
+                                ) ||
+                                    (
+                                        resourcesProviderType != null &&
+                                            params.size == 2 &&
+                                            params[0] == android.content.Context::class.java &&
+                                            params[1] == resourcesProviderType
+                                    )
+                            }
+                    }?.also { it.isAccessible = true }
+            }
 
     fun findUnlockPremiumButtonFieldOrNull(cls: Class<*>): Field? =
         findFieldOrNull(cls, "premiumButtonView")

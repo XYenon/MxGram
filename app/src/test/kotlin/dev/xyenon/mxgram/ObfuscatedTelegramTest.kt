@@ -146,6 +146,14 @@ class ObfuscatedTelegramTest {
     }
 
     @Test
+    fun unlockPremiumViewResolutionAcceptsConstantFoldedConstructor() {
+        assertEquals(
+            "o",
+            TelegramObfuscationResolver.findContentPreviewUnlockPremiumViewFieldOrNull(FoldedUnlockPreview::class.java)?.name,
+        )
+    }
+
+    @Test
     fun ambiguousPreviewResolutionDoesNotAbortLaterFeatures() {
         val logs = mutableListOf<String>()
         assertNull(
@@ -391,4 +399,17 @@ private class AmbiguousUnlock {
 private class AmbiguousPreview {
     var a: PreviewDrawer? = null
     var z: PreviewDrawer? = null
+}
+
+private interface PreviewResourcesProvider
+
+private class FoldedUnlockView(
+    context: Context,
+    @Suppress("UNUSED_PARAMETER") resourcesProvider: PreviewResourcesProvider?,
+) : FrameLayout(context)
+
+private class FoldedUnlockPreview {
+    var resourcesProvider: PreviewResourcesProvider? = null
+    var o: FoldedUnlockView? = null
+    var q: FrameLayout? = null
 }
