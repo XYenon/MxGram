@@ -159,31 +159,15 @@ internal class ProfileIdDisplay(
             } else if (dialogId != 0L) {
                 id = dialogId
             } else if (chatId != 0L) {
-                id = resolveChatApiId(profileActivity, chatId)
+                id = -chatId
             }
             Log.i(TAG, "updateText (fields): userId=$userId, dialogId=$dialogId, chatId=$chatId => resolved id=$id")
         } catch (t: Throwable) {
             Log.d(TAG, "updateText: fields not available: ${t.message}")
         }
 
-        // 2. Try getDialogId()
-        if (id == 0L) {
-            try {
-                val dialogId =
-                    (
-                        TelegramObfuscationResolver.resolveProfileGetDialogIdMethodOrNull(profileActivity.javaClass)
-                            ?: findMethodOrNull(profileActivity.javaClass, "getDialogId")
-                    )?.invoke(profileActivity) as? Long ?: 0L
-                if (dialogId != 0L) {
-                    id = dialogId
-                    Log.i(TAG, "updateText (method): dialogId=$dialogId")
-                }
-            } catch (t: Throwable) {
-                Log.d(TAG, "updateText: getDialogId not available: ${t.message}")
-            }
-        }
-
-        // 3. Try BaseFragment arguments Bundle
+        // 2. Try BaseFragment arguments Bundle. Obfuscated builds keep these keys even when
+        // ProfileActivity field names are renamed.
         if (id == 0L) {
             try {
                 val args =
@@ -200,13 +184,36 @@ internal class ProfileIdDisplay(
                     } else if (dialogId != 0L) {
                         id = dialogId
                     } else if (chatId != 0L) {
-                        id = resolveChatApiId(profileActivity, chatId)
+                        id = -chatId
                     }
                     Log.i(TAG, "updateText (args): userId=$userId, dialogId=$dialogId, chatId=$chatId => resolved id=$id")
                 }
             } catch (t: Throwable) {
                 Log.d(TAG, "updateText: arguments not available: ${t.message}")
             }
+        }
+
+        // 3. Try getDialogId()
+        if (id == 0L) {
+            try {
+                val dialogId =
+                    (
+                        TelegramObfuscationResolver.resolveProfileGetDialogIdMethodOrNull(profileActivity.javaClass)
+                            ?: findMethodOrNull(profileActivity.javaClass, "getDialogId")
+                    )?.invoke(profileActivity) as? Long ?: 0L
+                if (dialogId != 0L) {
+                    id = dialogId
+                    Log.i(TAG, "updateText (method): dialogId=$dialogId")
+                }
+            } catch (t: Throwable) {
+                Log.d(TAG, "updateText: getDialogId not available: ${t.message}")
+            }
+        }
+
+        // ProfileActivity.getDialogId() returns the raw dialog id (-chatId for chats/channels).
+        // Normalize it to the Bot API style id when only the dialog id is available.
+        if (id < 0L) {
+            id = resolveChatApiId(profileActivity, -id)
         }
 
         if (id == 0L) {
@@ -251,6 +258,7 @@ internal class ProfileIdDisplay(
                     val isChannel =
                         chat.javaClass.name.contains("Channel", ignoreCase = true) ||
                             findFieldOrNull(chat.javaClass, "broadcast")?.getBoolean(chat) == true ||
+                            findFieldOrNull(chat.javaClass, "megagroup")?.getBoolean(chat) == true ||
                             try {
                                 val chatObjectClass =
                                     findClassOrNull("org.telegram.messenger.ChatObject", chat.javaClass.classLoader)

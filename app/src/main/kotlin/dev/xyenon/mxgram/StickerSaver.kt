@@ -121,11 +121,20 @@ internal class StickerSaver(
             if (onSaved == null) {
                 null
             } else {
-                Proxy.newProxyInstance(classLoader, arrayOf(callbackType)) { _, method, _ ->
-                    if (method.name == "run" || method.name == "accept") {
+                Proxy.newProxyInstance(classLoader, arrayOf(callbackType)) { proxy, method, args ->
+                    if (method.declaringClass == Any::class.java) {
+                        when (method.name) {
+                            "toString" -> "MxGramSaveCallback"
+                            "hashCode" -> System.identityHashCode(proxy)
+                            "equals" -> proxy === args?.getOrNull(0)
+                            else -> null
+                        }
+                    } else {
+                        // The callback interface is renamed by R8 (e.g. run -> a), so treat any
+                        // interface method as the completion callback.
                         onSaved()
+                        null
                     }
-                    null
                 }
             }
         Log.i(TAG, "saveToGallery: saving sticker to gallery: $path ($mimeType)")

@@ -35,6 +35,13 @@ internal object TelegramObfuscationResolver {
     private var cachedActionBarPopupWindowClass: Class<*>? = null
     private var cachedActionBarMenuSubItemClass: Class<*>? = null
 
+    // Cached TLGen classes. Generated org.telegram.tlgen classes are renamed by R8,
+    // but their field names are preserved by keepclassmembers.
+    private var cachedTLGenChatClass: Class<*>? = null
+    private var cachedTLGenUserClass: Class<*>? = null
+    private var cachedTLGenUserFullClass: Class<*>? = null
+    private var cachedTLGenChatFullClass: Class<*>? = null
+
     // Cached MessageObject fields
     private var cachedMessageOwnerField: Field? = null
     private var cachedReplyMessageObjectField: Field? = null
@@ -310,6 +317,61 @@ internal object TelegramObfuscationResolver {
             }
         }
 
+        // TLGen types moved out of org.telegram.tgnet in Telegram 13.5.0 and are renamed by R8.
+        // Field names stay stable through the keepclassmembers rule, so resolve them by fields.
+        resolveFeature("TLGen types", log) {
+            val chatData =
+                bridge
+                    .findClass {
+                        matcher {
+                            addField { name("megagroup") }
+                            addField { name("broadcast") }
+                            addField { name("linked_monoforum_id") }
+                        }
+                    }.singleOrNull()
+            cachedTLGenChatClass = chatData?.getInstance(classLoader)
+            chatData?.let { log("DexKit resolved TLGen_Chat -> ${it.name}") }
+
+            val userData =
+                bridge
+                    .findClass {
+                        matcher {
+                            addField { name("first_name") }
+                            addField { name("last_name") }
+                            addField { name("phone") }
+                            addField { name("access_hash") }
+                        }
+                    }.singleOrNull()
+            cachedTLGenUserClass = userData?.getInstance(classLoader)
+            userData?.let { log("DexKit resolved TLGen_User -> ${it.name}") }
+
+            val userFullData =
+                bridge
+                    .findClass {
+                        matcher {
+                            addField { name("noforwards_peer_enabled") }
+                            addField { name("noforwards_my_enabled") }
+                        }
+                    }.singleOrNull()
+            cachedTLGenUserFullClass = userFullData?.getInstance(classLoader)
+            userFullData?.let { log("DexKit resolved TLGen_UserFull -> ${it.name}") }
+
+            val chatFullData =
+                bridge
+                    .findClass {
+                        matcher {
+                            addField { name("linked_chat_id") }
+                            addField { name("participants_count") }
+                        }
+                    }.singleOrNull()
+            cachedTLGenChatFullClass = chatFullData?.getInstance(classLoader)
+            chatFullData?.let { log("DexKit resolved TLGen_ChatFull -> ${it.name}") }
+        }
+        val tlGenChatTypeName = cachedTLGenChatClass?.name ?: "org.telegram.tgnet.TLRPC\$Chat"
+        val tlGenUserTypeName = cachedTLGenUserClass?.name ?: "org.telegram.tgnet.TLRPC\$User"
+        val tlGenUserFullTypeName = cachedTLGenUserFullClass?.name ?: "org.telegram.tgnet.TLRPC\$UserFull"
+        val tlGenChatFullTypeName = cachedTLGenChatFullClass?.name ?: "org.telegram.tgnet.TLRPC\$ChatFull"
+
         // 3. ChatPullingDownDrawable: contains string "50_50" and nextChat/nextTopic/imageReceiver fields.
         resolveFeature("ChatPullingDownDrawable", log) {
             val pullingDownData =
@@ -318,7 +380,7 @@ internal object TelegramObfuscationResolver {
                         matcher {
                             superClass("java.lang.Object")
                             usingStrings("50_50")
-                            addField { type("org.telegram.tgnet.TLRPC\$Chat") }
+                            addField { type(tlGenChatTypeName) }
                             addField { type("org.telegram.tgnet.TLRPC\$TL_forumTopic") }
                             addField { type("org.telegram.messenger.ImageReceiver") }
                         }
@@ -327,6 +389,8 @@ internal object TelegramObfuscationResolver {
                         matcher {
                             superClass("java.lang.Object")
                             usingStrings("paintChatComposeBackground")
+                            addField { type(tlGenChatTypeName) }
+                            addField { type("org.telegram.messenger.ImageReceiver") }
                         }
                     }.singleOrNull()
             val pullingDownCls = pullingDownData?.getInstance(classLoader)
@@ -335,7 +399,7 @@ internal object TelegramObfuscationResolver {
                 log("DexKit resolved ChatPullingDownDrawable -> ${pullingDownCls.name}")
 
                 val owner = pullingDownData.name
-                val nextChat = pullingDownData.fields.singleOrNull { it.typeName == "org.telegram.tgnet.TLRPC\$Chat" }
+                val nextChat = pullingDownData.fields.singleOrNull { it.typeName == tlGenChatTypeName }
                 cachedPullingDownNextChatField = listOfNotNull(nextChat).resolveField(classLoader, "ChatPullingDownDrawable.nextChat", log)
                 cachedPullingDownNextTopicField =
                     pullingDownData.fields
@@ -351,7 +415,7 @@ internal object TelegramObfuscationResolver {
                         .orEmpty()
                         .filter {
                             it.declaredClassName == owner && it.returnTypeName == "void" && !it.isConstructor &&
-                                (it.paramCount == 0 || it.paramTypeNames == listOf("org.telegram.tgnet.TLRPC\$Chat"))
+                                (it.paramCount == 0 || it.paramTypeNames == listOf(tlGenChatTypeName))
                         }.distinct()
                 cachedPullingDownNextDialogIdField =
                     updateMethods
@@ -374,10 +438,8 @@ internal object TelegramObfuscationResolver {
                         ?.resolveField(classLoader, "ChatPullingDownDrawable.emptyStub", log)
                         ?: drawReads
                             .filter { it in updateWrites }
-                            .groupBy { it.name }
-                            .maxByOrNull { it.value.size }
-                            ?.value
-                            ?.firstOrNull()
+                            .distinctBy { it.name }
+                            .maxByOrNull { it.readers.size }
                             ?.let { listOf(it) }
                             ?.resolveField(classLoader, "ChatPullingDownDrawable.emptyStub", log)
                 cachedPullingDownUpdateMethods.clear()
@@ -497,6 +559,7 @@ internal object TelegramObfuscationResolver {
                 val containerCandidates =
                     cpCls.declaredFields.filter {
                         FrameLayout::class.java.isAssignableFrom(it.type) && !Modifier.isStatic(it.modifiers) &&
+                            it.type.name != "org.telegram.ui.ActionBar.ActionBarPopupWindow\$ActionBarPopupWindowLayout" &&
                             findMethodOrNull(it.type, "onDraw", android.graphics.Canvas::class.java)?.declaringClass == it.type
                     }
                 val container =
@@ -907,12 +970,23 @@ internal object TelegramObfuscationResolver {
                         val msgObjName = resolveMessageObject(classLoader).name
                         val grpClassName =
                             resolveGroupedMessages(classLoader)?.name ?: "org.telegram.messenger.MessageObject\$GroupedMessages"
+                        // Both createMenu and processSelectedOption read the selected message.
+                        // Reader counts alone pick editing/replying fields in Telegram 13.5.0.
+                        val selectedMsgObjFields =
+                            methodData.usedFields(chatActivityData.name, msgObjName, FieldUsingType.Read)
+                        val createMenuMsgObjFieldNames =
+                            cachedCreateMenuMethod
+                                ?.let { bridge.getMethodData(it) }
+                                ?.usedFields(chatActivityData.name, msgObjName, FieldUsingType.Read)
+                                .orEmpty()
+                                .map { it.name }
+                                .toSet()
                         cachedSelectedObjectField =
-                            listOfNotNull(
-                                methodData
-                                    .usedFields(chatActivityData.name, msgObjName, FieldUsingType.Read)
-                                    .maxByOrNull { it.readers.size },
-                            ).resolveField(classLoader, "ChatActivity.selectedObject", log)
+                            selectedMsgObjFields
+                                .filter { it.name in createMenuMsgObjFieldNames }
+                                .resolveField(classLoader, "ChatActivity.selectedObject", log)
+                                ?: listOfNotNull(selectedMsgObjFields.maxByOrNull { it.readers.size })
+                                    .resolveField(classLoader, "ChatActivity.selectedObject (fallback)", log)
                                 ?: findFieldOrNull(cachedChatActivityClass ?: Any::class.java, "selectedObject")
                         cachedSelectedObjectGroupField =
                             methodData
@@ -951,10 +1025,13 @@ internal object TelegramObfuscationResolver {
                 if (chatCls != null) {
                     // userInfo field
                     cachedChatUserInfoField =
-                        chatCls.declaredFields.singleOrNull { it.type.name.endsWith("UserFull") }?.also {
-                            it.isAccessible = true
-                            log("DexKit resolved ChatActivity.userInfo -> ${it.name}")
-                        }
+                        chatCls.declaredFields
+                            .singleOrNull {
+                                it.type.name == tlGenUserFullTypeName || it.type.name.endsWith("UserFull")
+                            }?.also {
+                                it.isAccessible = true
+                                log("DexKit resolved ChatActivity.userInfo -> ${it.name}")
+                            }
                     // forumTopic field
                     cachedChatForumTopicField =
                         chatCls.declaredFields.singleOrNull { it.type.name.endsWith("TL_forumTopic") }?.also {
@@ -986,7 +1063,11 @@ internal object TelegramObfuscationResolver {
                             searchInClass(listOf(chatActivityData))
                             matcher {
                                 paramCount(0)
-                                returnType("User", StringMatchType.EndsWith)
+                                if (cachedTLGenUserClass != null) {
+                                    returnType(tlGenUserTypeName)
+                                } else {
+                                    returnType("User", StringMatchType.EndsWith)
+                                }
                             }
                         }.singleOrNull()
                         ?.let { methodData ->
@@ -994,14 +1075,17 @@ internal object TelegramObfuscationResolver {
                             log("DexKit resolved ChatActivity.getCurrentUser -> ${methodData.name}")
                             cachedChatCurrentUserField =
                                 methodData
-                                    .usedFields(chatActivityData.name, "org.telegram.tgnet.TLRPC\$User", FieldUsingType.Read)
+                                    .usedFields(chatActivityData.name, tlGenUserTypeName, FieldUsingType.Read)
                                     .resolveField(classLoader, "ChatActivity.currentUser", log)
                         }
                     if (cachedChatCurrentUserField == null) {
                         cachedChatCurrentUserField =
                             chatCls.declaredFields
                                 .singleOrNull {
-                                    (it.type.name.endsWith("TLRPC\$User") || it.type.name.endsWith(".User")) &&
+                                    (
+                                        it.type.name == tlGenUserTypeName || it.type.name.endsWith("TLRPC\$User") ||
+                                            it.type.name.endsWith(".User")
+                                    ) &&
                                         !Modifier.isStatic(it.modifiers)
                                 }?.also {
                                     it.isAccessible = true
@@ -1015,7 +1099,11 @@ internal object TelegramObfuscationResolver {
                             searchInClass(listOf(chatActivityData))
                             matcher {
                                 paramCount(0)
-                                returnType("Chat", StringMatchType.EndsWith)
+                                if (cachedTLGenChatClass != null) {
+                                    returnType(tlGenChatTypeName)
+                                } else {
+                                    returnType("Chat", StringMatchType.EndsWith)
+                                }
                             }
                         }.singleOrNull()
                         ?.let { methodData ->
@@ -1023,14 +1111,17 @@ internal object TelegramObfuscationResolver {
                             log("DexKit resolved ChatActivity.getCurrentChat -> ${methodData.name}")
                             cachedChatCurrentChatField =
                                 methodData
-                                    .usedFields(chatActivityData.name, "org.telegram.tgnet.TLRPC\$Chat", FieldUsingType.Read)
+                                    .usedFields(chatActivityData.name, tlGenChatTypeName, FieldUsingType.Read)
                                     .resolveField(classLoader, "ChatActivity.currentChat", log)
                         }
                     if (cachedChatCurrentChatField == null) {
                         cachedChatCurrentChatField =
                             chatCls.declaredFields
                                 .singleOrNull {
-                                    (it.type.name.endsWith("TLRPC\$Chat") || it.type.name.endsWith(".Chat")) &&
+                                    (
+                                        it.type.name == tlGenChatTypeName || it.type.name.endsWith("TLRPC\$Chat") ||
+                                            it.type.name.endsWith(".Chat")
+                                    ) &&
                                         !Modifier.isStatic(it.modifiers)
                                 }?.also {
                                     it.isAccessible = true
@@ -1115,15 +1206,21 @@ internal object TelegramObfuscationResolver {
                 // ProfileActivity fields by type:
                 val profileCls = Class.forName("org.telegram.ui.ProfileActivity", false, classLoader)
                 cachedProfileChatInfoField =
-                    profileCls.declaredFields.singleOrNull { it.type.name.endsWith("ChatFull") }?.also {
-                        it.isAccessible = true
-                        log("DexKit resolved ProfileActivity.chatInfo -> ${it.name}")
-                    }
+                    profileCls.declaredFields
+                        .singleOrNull {
+                            it.type.name == tlGenChatFullTypeName || it.type.name.endsWith("ChatFull")
+                        }?.also {
+                            it.isAccessible = true
+                            log("DexKit resolved ProfileActivity.chatInfo -> ${it.name}")
+                        }
                 cachedProfileUserInfoField =
-                    profileCls.declaredFields.singleOrNull { it.type.name.endsWith("UserFull") }?.also {
-                        it.isAccessible = true
-                        log("DexKit resolved ProfileActivity.userInfo -> ${it.name}")
-                    }
+                    profileCls.declaredFields
+                        .singleOrNull {
+                            it.type.name == tlGenUserFullTypeName || it.type.name.endsWith("UserFull")
+                        }?.also {
+                            it.isAccessible = true
+                            log("DexKit resolved ProfileActivity.userInfo -> ${it.name}")
+                        }
 
                 // SimpleTextView resolution
                 val simpleTextViewData =
@@ -1147,6 +1244,8 @@ internal object TelegramObfuscationResolver {
                     for (fd in profileActivityData.fields) {
                         if (Modifier.isStatic(fd.modifiers)) continue
                         val ft = bridge.getClassData(fd.typeName) ?: continue
+                        // Direct SimpleTextView fields are auxiliary (e.g. transitionTitleText).
+                        if (ft.name == simpleTextViewData.name) continue
 
                         var curr: org.luckypray.dexkit.result.ClassData? = ft
                         var inheritsSimpleTextView = false
@@ -1215,17 +1314,29 @@ internal object TelegramObfuscationResolver {
             // 10. MessagesController methods
             resolveFeature("MessagesController methods", log) {
                 cachedMessagesControllerClass?.let { mcCls ->
-                    val chatClass = Class.forName("org.telegram.tgnet.TLRPC\$Chat", false, classLoader)
-                    val userFullClass = Class.forName("org.telegram.tgnet.TLRPC\$UserFull", false, classLoader)
+                    val chatClass =
+                        cachedTLGenChatClass
+                            ?: resolveClassOrNull(classLoader, "org.telegram.tgnet.TLRPC\$Chat", "org.telegram.tlgen.TLGen_Chat")
+                    val userFullClass =
+                        cachedTLGenUserFullClass
+                            ?: resolveClassOrNull(
+                                classLoader,
+                                "org.telegram.tgnet.TLRPC\$UserFull",
+                                "org.telegram.tlgen.TLGen_UserFull",
+                            )
                     val chatMethod =
-                        mcCls.declaredMethods.firstOrNull { m ->
-                            m.parameterCount == 1 && m.parameterTypes[0] == chatClass && m.returnType == java.lang.Boolean.TYPE
+                        chatClass?.let { type ->
+                            mcCls.declaredMethods.firstOrNull { m ->
+                                m.parameterCount == 1 && m.parameterTypes[0] == type && m.returnType == java.lang.Boolean.TYPE
+                            }
                         } ?: mcCls.declaredMethods.firstOrNull { m ->
                             m.name == "isChatNoForwards" && m.parameterCount == 1
                         }
                     val userMethod =
-                        mcCls.declaredMethods.firstOrNull { m ->
-                            m.parameterCount == 1 && m.parameterTypes[0] == userFullClass && m.returnType == java.lang.Boolean.TYPE
+                        userFullClass?.let { type ->
+                            mcCls.declaredMethods.firstOrNull { m ->
+                                m.parameterCount == 1 && m.parameterTypes[0] == type && m.returnType == java.lang.Boolean.TYPE
+                            }
                         } ?: mcCls.declaredMethods.firstOrNull { m ->
                             m.name == "isUserNoForwards" && m.parameterCount == 1
                         }
@@ -1280,56 +1391,73 @@ internal object TelegramObfuscationResolver {
                                     name("getSecretChatHelper")
                                 }
                             }
-                        }.firstOrNull()
+                        }.singleOrNull()
                         ?.let { methodData ->
                             cachedMarkMessageAsReadMethod = methodData.getMethodInstance(classLoader)
                             log("DexKit resolved MessagesController.markMessageAsRead -> ${methodData.name}")
                         }
 
-                    // doDeleteShowOnceTask: the other 3-primitive-arg (long, int, long) void method in MessagesController
-                    val candidate3ParamMethods =
-                        mcCls.declaredMethods.filter { m ->
-                            m.parameterCount == 3 && m.returnType == java.lang.Void.TYPE &&
-                                m.parameterTypes[0] == java.lang.Long.TYPE &&
-                                m.parameterTypes[1] == java.lang.Integer.TYPE &&
-                                m.parameterTypes[2] == java.lang.Long.TYPE
+                    // doDeleteShowOnceTask: removes a pending task through MessagesStorage. Telegram
+                    // 13.5.0 has several (long, int, long) void methods, so the signature alone is
+                    // ambiguous; match the storage call instead.
+                    val storageTypeName =
+                        bridge
+                            .findMethod {
+                                matcher {
+                                    name("getMessagesStorage")
+                                    paramCount(0)
+                                }
+                            }.map { it.returnTypeName }
+                            .distinct()
+                            .singleOrNull()
+                    val doDeleteMethodData =
+                        storageTypeName?.let { storageType ->
+                            bridge
+                                .findMethod {
+                                    matcher {
+                                        declaredClass(mcCls.name)
+                                        paramTypes("long", "int", "long")
+                                        returnType("void")
+                                        addInvoke {
+                                            declaredClass(storageType)
+                                            paramTypes("long")
+                                            returnType("void")
+                                        }
+                                    }
+                                }.singleOrNull()
                         }
-                    val doDeleteMethod = candidate3ParamMethods.firstOrNull { it != cachedMarkMessageAsReadMethod }
-                    if (doDeleteMethod != null) {
-                        cachedDoDeleteShowOnceTaskMethod = doDeleteMethod
-                        log("DexKit resolved MessagesController.doDeleteShowOnceTask -> ${doDeleteMethod.name}")
+                    if (doDeleteMethodData != null) {
+                        cachedDoDeleteShowOnceTaskMethod = doDeleteMethodData.getMethodInstance(classLoader)
+                        log("DexKit resolved MessagesController.doDeleteShowOnceTask -> ${doDeleteMethodData.name}")
                     }
 
                     cachedMessagesControllerGetUserMethod =
                         mcCls.declaredMethods
                             .firstOrNull {
-                                it.returnType.name.endsWith("TLRPC\$User") && it.parameterCount == 1 &&
+                                (it.returnType.name == tlGenUserTypeName || it.returnType.name.endsWith("TLRPC\$User")) &&
+                                    it.parameterCount == 1 &&
                                     (it.parameterTypes[0] == java.lang.Long::class.java || it.parameterTypes[0] == java.lang.Long.TYPE)
                             }?.also {
                                 it.isAccessible = true
                                 log("DexKit resolved MessagesController.getUser -> ${it.name}")
                             }
 
-                    cachedMessagesControllerGetChatMethod =
-                        mcCls.declaredMethods
-                            .firstOrNull {
-                                it.returnType.name.endsWith("TLRPC\$Chat") && it.parameterCount == 1 &&
-                                    (it.parameterTypes[0] == java.lang.Long::class.java || it.parameterTypes[0] == java.lang.Long.TYPE)
-                            }?.also {
-                                it.isAccessible = true
-                                log("DexKit resolved MessagesController.getChat -> ${it.name}")
-                            }
+                    resolveMessagesControllerGetChatMethod(mcCls)?.let {
+                        log("Resolved MessagesController.getChat -> ${it.name}")
+                    }
 
+                    // blockPeer(long) looks up the blocked peer map through indexOfKey/put.
                     bridge
                         .findMethod {
                             matcher {
                                 declaredClass(mcCls.name)
+                                paramTypes("long")
+                                returnType("void")
                                 addInvoke {
-                                    declaredClass("org.telegram.tgnet.TLRPC\$TL_contacts_unblock")
-                                    name("<init>")
+                                    name("indexOfKey")
                                 }
                             }
-                        }.firstOrNull()
+                        }.singleOrNull()
                         ?.usedFields(
                             mcCls.name,
                             "org.telegram.messenger.support.LongSparseIntArray",
@@ -1355,7 +1483,7 @@ internal object TelegramObfuscationResolver {
     }
 
     fun resolveClassOrNull(
-        classLoader: ClassLoader,
+        classLoader: ClassLoader?,
         vararg candidateNames: String,
     ): Class<*>? {
         for (name in candidateNames) {
@@ -1711,6 +1839,11 @@ internal object TelegramObfuscationResolver {
     fun findChatUserInfoFieldOrNull(chatActivityClass: Class<*>): Field? =
         cachedChatUserInfoField
             ?: findFieldOrNull(chatActivityClass, "userInfo")
+            ?: cachedTLGenUserFullClass?.let { type ->
+                chatActivityClass.declaredFields
+                    .singleOrNull { !Modifier.isStatic(it.modifiers) && it.type == type }
+                    ?.also { it.isAccessible = true }
+            }
             ?: chatActivityClass.declaredFields.singleOrNull { it.type.name.endsWith("UserFull") }?.also { it.isAccessible = true }
 
     fun findChatForumTopicFieldOrNull(chatActivityClass: Class<*>): Field? =
@@ -1725,6 +1858,11 @@ internal object TelegramObfuscationResolver {
     fun findChatCurrentChatFieldOrNull(chatActivityClass: Class<*>): Field? =
         cachedChatCurrentChatField
             ?: findFieldOrNull(chatActivityClass, "currentChat")
+            ?: cachedTLGenChatClass?.let { type ->
+                chatActivityClass.declaredFields
+                    .singleOrNull { !Modifier.isStatic(it.modifiers) && it.type == type }
+                    ?.also { it.isAccessible = true }
+            }
             ?: chatActivityClass.declaredFields
                 .singleOrNull {
                     it.type.name.endsWith("TLRPC\$Chat") || it.type.name.endsWith(".Chat")
@@ -1786,6 +1924,11 @@ internal object TelegramObfuscationResolver {
     fun findChatCurrentUserFieldOrNull(chatActivityClass: Class<*>): Field? =
         cachedChatCurrentUserField
             ?: findFieldOrNull(chatActivityClass, "currentUser")
+            ?: cachedTLGenUserClass?.let { type ->
+                chatActivityClass.declaredFields
+                    .singleOrNull { !Modifier.isStatic(it.modifiers) && it.type == type }
+                    ?.also { it.isAccessible = true }
+            }
             ?: chatActivityClass.declaredFields
                 .singleOrNull {
                     (it.type.name.endsWith("TLRPC\$User") || it.type.name.endsWith(".User")) && !Modifier.isStatic(it.modifiers)
@@ -2028,26 +2171,51 @@ internal object TelegramObfuscationResolver {
     fun resolveMessagesControllerGetUserMethod(messagesControllerClass: Class<*>): Method? =
         cachedMessagesControllerGetUserMethod
             ?.takeIf { it.declaringClass.isAssignableFrom(messagesControllerClass) }
-            ?: messagesControllerClass.declaredMethods
-                .firstOrNull {
-                    it.returnType.name.endsWith("TLRPC\$User") && it.parameterCount == 1 &&
-                        (it.parameterTypes[0] == java.lang.Long::class.java || it.parameterTypes[0] == java.lang.Long.TYPE)
-                }?.also {
-                    it.isAccessible = true
-                    cachedMessagesControllerGetUserMethod = it
-                }
+            ?: run {
+                val userClass =
+                    cachedTLGenUserClass
+                        ?: resolveClassOrNull(
+                            messagesControllerClass.classLoader,
+                            "org.telegram.tgnet.TLRPC\$User",
+                            "org.telegram.tlgen.TLGen_User",
+                        )
+                messagesControllerClass.declaredMethods
+                    .firstOrNull {
+                        it.parameterCount == 1 &&
+                            (it.parameterTypes[0] == java.lang.Long::class.java || it.parameterTypes[0] == java.lang.Long.TYPE) &&
+                            ((userClass != null && it.returnType == userClass) || it.returnType.name.endsWith("TLRPC\$User"))
+                    }?.also {
+                        it.isAccessible = true
+                        cachedMessagesControllerGetUserMethod = it
+                    }
+            }
 
     fun resolveMessagesControllerGetChatMethod(messagesControllerClass: Class<*>): Method? =
         cachedMessagesControllerGetChatMethod
             ?.takeIf { it.declaringClass.isAssignableFrom(messagesControllerClass) }
-            ?: messagesControllerClass.declaredMethods
-                .firstOrNull {
-                    it.returnType.name.endsWith("TLRPC\$Chat") && it.parameterCount == 1 &&
-                        (it.parameterTypes[0] == java.lang.Long::class.java || it.parameterTypes[0] == java.lang.Long.TYPE)
-                }?.also {
-                    it.isAccessible = true
-                    cachedMessagesControllerGetChatMethod = it
-                }
+            ?: run {
+                val chatClass =
+                    cachedTLGenChatClass
+                        ?: resolveClassOrNull(
+                            messagesControllerClass.classLoader,
+                            "org.telegram.tgnet.TLRPC\$Chat",
+                            "org.telegram.tlgen.TLGen_Chat",
+                        )
+                val candidates =
+                    messagesControllerClass.declaredMethods.filter {
+                        it.parameterCount == 1 &&
+                            (it.returnType == chatClass || it.returnType.name.endsWith("TLRPC\$Chat"))
+                    }
+                // getMonoForumLinkedChat(long) returns the same type as getChat(Long).
+                val boxed = candidates.filter { it.parameterTypes[0] == java.lang.Long::class.java }
+                boxed
+                    .ifEmpty { candidates.filter { it.parameterTypes[0] == java.lang.Long.TYPE } }
+                    .singleOrNull()
+                    ?.also {
+                        it.isAccessible = true
+                        cachedMessagesControllerGetChatMethod = it
+                    }
+            }
 
     fun findMessagesControllerBlockedPeersFieldOrNull(messagesControllerClass: Class<*>): Field? =
         cachedMessagesControllerBlockedPeersField
@@ -2081,11 +2249,21 @@ internal object TelegramObfuscationResolver {
     fun findProfileChatInfoFieldOrNull(profileActivityClass: Class<*>): Field? =
         cachedProfileChatInfoField
             ?: findFieldOrNull(profileActivityClass, "chatInfo")
+            ?: cachedTLGenChatFullClass?.let { type ->
+                profileActivityClass.declaredFields
+                    .singleOrNull { !Modifier.isStatic(it.modifiers) && it.type == type }
+                    ?.also { it.isAccessible = true }
+            }
             ?: profileActivityClass.declaredFields.singleOrNull { it.type.name.endsWith("ChatFull") }?.also { it.isAccessible = true }
 
     fun findProfileUserInfoFieldOrNull(profileActivityClass: Class<*>): Field? =
         cachedProfileUserInfoField
             ?: findFieldOrNull(profileActivityClass, "userInfo")
+            ?: cachedTLGenUserFullClass?.let { type ->
+                profileActivityClass.declaredFields
+                    .singleOrNull { !Modifier.isStatic(it.modifiers) && it.type == type }
+                    ?.also { it.isAccessible = true }
+            }
             ?: profileActivityClass.declaredFields.singleOrNull { it.type.name.endsWith("UserFull") }?.also { it.isAccessible = true }
 
     fun isMessageObject(obj: Any?): Boolean {
@@ -2234,15 +2412,25 @@ internal object TelegramObfuscationResolver {
     fun resolveNoForwardsMethods(messagesControllerClass: Class<*>): List<Method> {
         val results = ArrayList<Method>()
         val classLoader = messagesControllerClass.classLoader
-        val chatClass = Class.forName("org.telegram.tgnet.TLRPC\$Chat", false, classLoader)
-        val userFullClass = Class.forName("org.telegram.tgnet.TLRPC\$UserFull", false, classLoader)
+        val chatClass =
+            cachedTLGenChatClass
+                ?: resolveClassOrNull(classLoader, "org.telegram.tgnet.TLRPC\$Chat", "org.telegram.tlgen.TLGen_Chat")
+        val userFullClass =
+            cachedTLGenUserFullClass
+                ?: resolveClassOrNull(
+                    classLoader,
+                    "org.telegram.tgnet.TLRPC\$UserFull",
+                    "org.telegram.tlgen.TLGen_UserFull",
+                )
 
         // isChatNoForwards(TLRPC.Chat): boolean
         val chatMethod =
             messagesControllerClass.declaredMethods.firstOrNull { m ->
                 m.name == "isChatNoForwards" && m.parameterCount == 1
-            } ?: messagesControllerClass.declaredMethods.firstOrNull { m ->
-                m.parameterCount == 1 && m.parameterTypes[0] == chatClass && m.returnType == java.lang.Boolean.TYPE
+            } ?: chatClass?.let { type ->
+                messagesControllerClass.declaredMethods.firstOrNull { m ->
+                    m.parameterCount == 1 && m.parameterTypes[0] == type && m.returnType == java.lang.Boolean.TYPE
+                }
             }
         chatMethod?.let { results.add(it) }
 
@@ -2250,8 +2438,10 @@ internal object TelegramObfuscationResolver {
         val userMethod =
             messagesControllerClass.declaredMethods.firstOrNull { m ->
                 m.name == "isUserNoForwards" && m.parameterCount == 1
-            } ?: messagesControllerClass.declaredMethods.firstOrNull { m ->
-                m.parameterCount == 1 && m.parameterTypes[0] == userFullClass && m.returnType == java.lang.Boolean.TYPE
+            } ?: userFullClass?.let { type ->
+                messagesControllerClass.declaredMethods.firstOrNull { m ->
+                    m.parameterCount == 1 && m.parameterTypes[0] == type && m.returnType == java.lang.Boolean.TYPE
+                }
             }
         userMethod?.let { results.add(it) }
 
@@ -2293,15 +2483,9 @@ internal object TelegramObfuscationResolver {
             ?.takeIf { it.declaringClass.isAssignableFrom(messagesControllerClass) }
             ?.let { return it }
         val method =
-            messagesControllerClass.declaredMethods.firstOrNull { m ->
-                m.name == "doDeleteShowOnceTask" && m.parameterCount == 3
-            } ?: messagesControllerClass.declaredMethods
-                .filter { m ->
-                    m.parameterCount == 3 && m.returnType == java.lang.Void.TYPE &&
-                        m.parameterTypes[0] == java.lang.Long.TYPE &&
-                        m.parameterTypes[1] == java.lang.Integer.TYPE &&
-                        m.parameterTypes[2] == java.lang.Long.TYPE
-                }.firstOrNull { it != cachedMarkMessageAsReadMethod }
+            messagesControllerClass.declaredMethods.singleOrNull { m ->
+                m.name == "doDeleteShowOnceTask" && m.isThreeArgumentTask()
+            }
                 ?: throw NoSuchMethodException("doDeleteShowOnceTask method not found on ${messagesControllerClass.name}")
         method.isAccessible = true
         cachedDoDeleteShowOnceTaskMethod = method
@@ -2312,36 +2496,38 @@ internal object TelegramObfuscationResolver {
         cachedMarkMessageAsRead2Method
             ?.takeIf { it.declaringClass.isAssignableFrom(messagesControllerClass) }
             ?.let { return it }
+        val candidates =
+            messagesControllerClass.declaredMethods.filter { m ->
+                if (m.parameterCount != 6 || m.returnType != java.lang.Void.TYPE) return@filter false
+                val types = m.parameterTypes
+                types.count { it == java.lang.Long.TYPE } == 2 &&
+                    types.count { it == java.lang.Integer.TYPE } == 2 &&
+                    java.lang.Boolean.TYPE in types && types.any { !it.isPrimitive }
+            }
         val method =
-            messagesControllerClass.declaredMethods.firstOrNull { m ->
-                m.name == "markMessageAsRead2" && m.parameterCount == 6
-            } ?: messagesControllerClass.declaredMethods.firstOrNull { m ->
-                m.parameterCount == 6 &&
-                    m.parameterTypes[0] == java.lang.Long.TYPE &&
-                    m.parameterTypes[1] == java.lang.Integer.TYPE &&
-                    m.parameterTypes[3] == java.lang.Integer.TYPE &&
-                    m.parameterTypes[4] == java.lang.Long.TYPE &&
-                    m.parameterTypes[5] == java.lang.Boolean.TYPE
-            } ?: throw NoSuchMethodException("markMessageAsRead2 method not found on ${messagesControllerClass.name}")
+            candidates.singleOrNull { it.name == "markMessageAsRead2" }
+                ?: candidates.singleOrNull { m ->
+                    // The date-range deletion method has the same primitive counts, but no InputChannel.
+                    val channel = m.parameterTypes.single { !it.isPrimitive }
+                    findFieldOrNull(channel, "channel_id") != null && findFieldOrNull(channel, "access_hash") != null
+                } ?: throw NoSuchMethodException("No unique markMessageAsRead2 on ${messagesControllerClass.name}")
         method.isAccessible = true
         cachedMarkMessageAsRead2Method = method
         return method
     }
+
+    private fun Method.isThreeArgumentTask(): Boolean =
+        parameterCount == 3 && returnType == java.lang.Void.TYPE &&
+            parameterTypes.count { it == java.lang.Long.TYPE } == 2 && java.lang.Integer.TYPE in parameterTypes
 
     fun resolveMarkMessageAsReadMethod(messagesControllerClass: Class<*>): Method {
         cachedMarkMessageAsReadMethod
             ?.takeIf { it.declaringClass.isAssignableFrom(messagesControllerClass) }
             ?.let { return it }
         val method =
-            messagesControllerClass.declaredMethods.firstOrNull { m ->
-                m.name == "markMessageAsRead" && m.parameterCount == 3
-            } ?: messagesControllerClass.declaredMethods
-                .filter { m ->
-                    m.parameterCount == 3 && m.returnType == java.lang.Void.TYPE &&
-                        m.parameterTypes[0] == java.lang.Long.TYPE &&
-                        m.parameterTypes[1] == java.lang.Integer.TYPE &&
-                        m.parameterTypes[2] == java.lang.Long.TYPE
-                }.firstOrNull { it != cachedDoDeleteShowOnceTaskMethod }
+            messagesControllerClass.declaredMethods.singleOrNull { m ->
+                m.name == "markMessageAsRead" && m.isThreeArgumentTask()
+            }
                 ?: throw NoSuchMethodException("markMessageAsRead method not found on ${messagesControllerClass.name}")
         method.isAccessible = true
         cachedMarkMessageAsReadMethod = method

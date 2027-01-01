@@ -55,8 +55,22 @@ private fun isChatNoForwardsFromRawChat(
         if (channelId != 0L) {
             val messagesController =
                 chatActivity.javaClass.getMethod("getMessagesController").invoke(chatActivity) ?: return false
+            val getChatMethod =
+                TelegramObfuscationResolver.resolveMessagesControllerGetChatMethod(messagesController.javaClass)
             val migratedChat =
-                messagesController.javaClass.getMethod("getChat", java.lang.Long.TYPE).invoke(messagesController, channelId)
+                when {
+                    getChatMethod == null -> {
+                        null
+                    }
+
+                    getChatMethod.parameterTypes[0] == java.lang.Long.TYPE -> {
+                        getChatMethod.invoke(messagesController, channelId)
+                    }
+
+                    else -> {
+                        getChatMethod.invoke(messagesController, java.lang.Long.valueOf(channelId))
+                    }
+                }
             if (migratedChat != null) {
                 return readBooleanField(migratedChat, "noforwards")
             }

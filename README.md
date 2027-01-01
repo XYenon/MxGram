@@ -132,7 +132,7 @@ nix develop -c ./gradlew assembleDebug
 
 `+1` 的发送能力通过加密会话状态及视图可见性调用定位，屏蔽状态读取 `MessagesController` 的屏蔽列表；必要状态无法确定时不允许发送。按内容重发保留频道私信的 mono-forum peer 和建议消息参数，并支持 R8 将参数 getter 内联为字段访问。Premium 贴纸解锁页的保存入口按唯一的 final 视图字段定位。DEX 扫描按功能隔离异常，贴纸预览解析失败不会中止后续聊天或资料页解析。
 
-> 兼容性说明：已对照官方源码及 Google Play 混淆 APK 检查 Telegram **13.4.2（versionCode 73941）**，并在真机验证 DexKit 全量符号解析（兼容 R8 默认包重打包、匿名视图水平合并及构造函数常量折叠）与全部 hook 安装及聊天双击监听替换；其余交互功能（`+1`、贴纸保存、资料页 ID、阅后即焚保留等）建议在真机按需实测。模块通过 `TelegramObfuscationResolver` 使用无包名限制的 DEX 字符串、类型、调用关系与方法签名解析混淆符号；双击监听按接口签名识别，预览容器按 `showSheetRunnable` 读取与绘制方法识别，阅后即焚回调保留 R8 收窄后的实际返回类型，资料页 ID 从原始 Bundle 参数读取。其他发布渠道及后续版本仍需单独验证，不能仅凭 hook 安装成功认定全部功能可用。
+> 兼容性说明：已对照官方源码及混淆 APK 检查 Telegram **13.5.0（versionCode 74949，telegram.org 渠道 `org.telegram.messenger.web`）**，适配 TLGen 类型迁移（按保留字段名解析 `TLGen_Chat` / `TLGen_User` / `TLGen_UserFull` / `TLGen_ChatFull`）、R8 原始类型参数重排（按参数类型重建 `markMessageAsRead*` 调用与销毁任务标记）、`ChatActivity` 选中消息字段及资料页 Bundle 参数读取。此前 13.4.2（versionCode 73941）已在真机验证 DexKit 全量符号解析与全部 hook 安装；13.5.0 的 `+1`、贴纸保存、资料页 ID、阅后即焚保留等交互功能建议在真机按需实测。模块通过 `TelegramObfuscationResolver` 使用无包名限制的 DEX 字符串、类型、调用关系与方法签名解析混淆符号；双击监听按接口签名识别，预览容器按 `showSheetRunnable` 读取与绘制方法识别，阅后即焚回调保留 R8 收窄后的实际返回类型，资料页 ID 从原始 Bundle 参数读取。其他发布渠道及后续版本仍需单独验证，不能仅凭 hook 安装成功认定全部功能可用。
 > 若 Telegram 升级后 hook 失效，优先检查以下类 / 方法：
 > `ChatActivity`、`ChatActivity.sendSecretMessageRead`、`ChatActivity.sendSecretMediaDelete`、`ChatPullingDownDrawable`、`ChatGreetingsView`、`MessagesController.markMessageAsRead2`、`ProfileActivity`、`ChatActivity.selectReaction`、`ChatMessageCell.setMessageObjectInternal`、`MessageObject.getForwardedName`
 

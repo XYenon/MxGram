@@ -248,3 +248,55 @@ internal fun findMethodByNamesOrNull(
     }
     return null
 }
+
+/** R8 may reorder primitive parameters, so locate the boolean delete-task flag by type. */
+internal fun disarmSelfDestructDeleteTask(args: Array<Any?>?) {
+    if (args == null) {
+        return
+    }
+    val deleteTaskIndex = args.indexOfFirst { it is Boolean }
+    if (deleteTaskIndex >= 0 && args[deleteTaskIndex] == true) {
+        args[deleteTaskIndex] = false
+    }
+}
+
+/** markMessageAsRead(long dialogId, int ttl, long randomId) after R8 parameter reordering. */
+internal fun disarmSecretChatDeleteTask(args: Array<Any?>?) {
+    if (args == null) {
+        return
+    }
+    val ttlIndex = args.indexOfFirst { it is Int }
+    if (ttlIndex < 0) {
+        return
+    }
+    val ttl = args[ttlIndex] as Int
+    if (ttl > 0) {
+        args[ttlIndex] = Int.MIN_VALUE
+    }
+}
+
+/**
+ * Rebuilds a method's argument array from values grouped by parameter type. R8 keeps the
+ * relative order within one primitive type when it reorders parameters.
+ */
+internal fun buildArgsForMethod(
+    method: Method,
+    longs: List<Long> = emptyList(),
+    ints: List<Int> = emptyList(),
+    booleans: List<Boolean> = emptyList(),
+    objects: List<Any?> = emptyList(),
+): Array<Any?> {
+    var longIndex = 0
+    var intIndex = 0
+    var booleanIndex = 0
+    var objectIndex = 0
+    return method.parameterTypes
+        .map { type ->
+            when (type) {
+                java.lang.Long.TYPE -> longs[longIndex++]
+                java.lang.Integer.TYPE -> ints[intIndex++]
+                java.lang.Boolean.TYPE -> booleans[booleanIndex++]
+                else -> objects[objectIndex++]
+            }
+        }.toTypedArray()
+}

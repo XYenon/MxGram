@@ -135,7 +135,7 @@ class SecretMediaDeleteHooker : XposedInterface.Hooker {
 class PreventDeleteTaskOnContentReadHooker : XposedInterface.Hooker {
     override fun intercept(chain: XposedInterface.Chain): Any? {
         val args = chain.args.toTypedArray()
-        TelegramHooksModule.currentModule().disarmSelfDestructDeleteTask(args)
+        disarmSelfDestructDeleteTask(args)
         return chain.proceed(args)
     }
 }
@@ -143,7 +143,7 @@ class PreventDeleteTaskOnContentReadHooker : XposedInterface.Hooker {
 class PreventDeleteTaskOnSecretChatReadHooker : XposedInterface.Hooker {
     override fun intercept(chain: XposedInterface.Chain): Any? {
         val args = chain.args.toTypedArray()
-        TelegramHooksModule.currentModule().disarmSecretChatDeleteTask(args)
+        disarmSecretChatDeleteTask(args)
         return chain.proceed(args)
     }
 }

@@ -437,27 +437,6 @@ class TelegramHooksModule : XposedModule() {
         return true
     }
 
-    @Throws(Exception::class)
-    internal fun disarmSelfDestructDeleteTask(args: Array<Any?>?) {
-        if (args == null || args.size < 6) {
-            return
-        }
-        if (args[5] == true) {
-            args[5] = false
-        }
-    }
-
-    @Throws(Exception::class)
-    internal fun disarmSecretChatDeleteTask(args: Array<Any?>?) {
-        if (args == null || args.size < 3) {
-            return
-        }
-        val ttl = args[2] as? Int ?: return
-        if (ttl > 0) {
-            args[2] = Int.MIN_VALUE
-        }
-    }
-
     internal fun addPlusOneToMessageMenu(
         chatActivity: Any,
         args: Array<Any?>?,
@@ -557,7 +536,13 @@ class TelegramHooksModule : XposedModule() {
                 TelegramObfuscationResolver.resolveMarkMessageAsReadMethod(messagesController.javaClass)
             markMessageAsRead.isAccessible = true
             val readReceiptTtl = if (normalizedTtl > 0) Int.MIN_VALUE else normalizedTtl
-            markMessageAsRead.invoke(messagesController, dialogId, readReceiptTtl, randomId)
+            val args =
+                buildArgsForMethod(
+                    markMessageAsRead,
+                    longs = listOf(dialogId, randomId),
+                    ints = listOf(readReceiptTtl),
+                )
+            markMessageAsRead.invoke(messagesController, *args)
             return
         }
 
@@ -565,7 +550,15 @@ class TelegramHooksModule : XposedModule() {
         val markMessageAsRead2 =
             TelegramObfuscationResolver.resolveMarkMessageAsRead2Method(messagesController.javaClass)
         markMessageAsRead2.isAccessible = true
-        markMessageAsRead2.invoke(messagesController, dialogId, messageId, null, normalizedTtl, 0L, false)
+        val args =
+            buildArgsForMethod(
+                markMessageAsRead2,
+                longs = listOf(dialogId, 0L),
+                ints = listOf(messageId, normalizedTtl),
+                booleans = listOf(false),
+                objects = listOf(null),
+            )
+        markMessageAsRead2.invoke(messagesController, *args)
     }
 
     private fun logInfo(message: String) {
