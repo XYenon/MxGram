@@ -162,10 +162,7 @@ direnv allow
 nix develop
 ```
 
-在 Amp orb 中，`.agents/setup` 会将 Telegram 官方源码浅克隆到相邻目录
-`../TelegramAndroid`。快照恢复后会直接复用已有 checkout，避免每次 setup 都联网更新。
-setup 还会预热 Nix 开发环境、Gradle 依赖、单元测试和 debug APK 构建；
-`.agents/resume` 只进行快速环境修复与存在性检查，不访问网络。
+在 Amp orb 中，项目设置里的 Pre-setup Script 会安装 JDK 21，将 Android SDK（platform 35、build-tools 35/36、platform-tools）安装到 `/opt/android-sdk`，并生成 Git 忽略的 `local.properties` 和 `.agents/resume`。项目将 `GRADLE_USER_HOME` 设为挂载盘上的 `$HOME/workspace/.orb-persist/.gradle`，启动时运行单元测试并构建 debug APK。由于 gVisor 不支持 Nix 本地构建，orb 内直接运行 `./gradlew assembleDebug`。Telegram 官方源码来自项目附加仓库 `telegram-android`，检出在 `../repos/telegram-android`（另有 `../repos/nekogram`）。
 
 ### 格式化与检查
 
